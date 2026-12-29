@@ -9,7 +9,7 @@ Unless stated otherwise, the examples compress the 16 `f64` values `(0.37 * i).s
 
 | Difference | C | zfp-rs | Same bytes? |
 | --- | --- | --- | --- |
-| [Reading, writing or seeking past the end of a stream](#the-ends-of-a-stream) | Unchecked access past the capacity | Reads yield zeros, and `decompress` reports it; writes are dropped and reported | Yes, for well-formed streams |
+| [Reading, writing or seeking past the end of a stream](#the-ends-of-a-stream) | Unchecked access past the capacity | Reads yield zeros, reported by `read_header` and `decompress`. Writes are dropped and reported | Yes, for well-formed streams |
 | [Bit counts above 64](#bit-counts-above-64) | Undefined | 64 bits | n/a |
 | [Bit values above 1](#bit-values-above-1) | Added whole | Low bit written | **No** |
 | [Invalid fields and buffers](#field-validation) | Trusted | Rejected with an error | Yes |
@@ -32,6 +32,7 @@ C accesses the stream buffer without bounds checks ([`bitstream.inl`](../zfp/inc
 That is undefined behaviour unless the allocation extends further, and even then C's result depends on memory outside the stream.
 zfp-rs instead:
 
+- returns `ZfpHeaderError::Truncated` from `read_header` if a requested section needs a missing word ([`missing_metadata_or_long_mode_word_is_reported`](../tests/header_checked.rs)). The C ABI's `zfp_read_header` then returns 0 without changing the field or compression parameters ([`zfp_read_header_returns_zero_for_a_truncated_header`](../zfp-rs-ffi/tests/ffi_compat.rs)).
 - reads zeros past the end ([`when_seek_read_past_end_expect_offset_kept_and_zeros_read`](../src/bitstream.rs)), and `decompress` returns `ZfpDecompressionError::Truncated` when decoding loads a word the buffer does not hold, where C would read past the capacity ([`when_read_loads_word_past_end_expect_overread`](../src/bitstream.rs), [`when_bit_reader_consumes_past_end_expect_overread_but_not_when_peeking`](../src/bitstream.rs)), serially and with Rayon ([`truncated_stream_is_reported_serially_and_in_parallel`](../src/decompress.rs), [`missing_words_are_reported`](../tests/truncated_stream.rs)), never for a whole stream ([`whole_streams_are_not_truncated`](../tests/truncated_stream.rs));
 - does not report a stream missing only padding that a block skips to a word boundary, since C reads nothing past the cut either, and returns the whole stream's size, which exceeds the capacity, as C does ([`missing_padding_is_not_truncated`](../tests/truncated_stream.rs), [`zfp_decompress_matches_c_on_a_stream_missing_only_padding`](../zfp-rs-ffi/tests/ffi_compat.rs));
 - counts whole words, so a stream cut inside its last word decodes as if missing that word if the buffer excludes it, as `ZfpBitStreamRef::from_bytes` does, and as whole if the buffer zero-pads it, as `ZfpBitStream::from_bytes` does ([`a_cut_inside_the_last_word_is_seen_only_without_padding`](../tests/truncated_stream.rs));

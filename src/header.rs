@@ -4,7 +4,9 @@
 // arithmetic and indexing must be checked; see the crate's panic guarantee.
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use crate::bitstream::{ZfpBitStreamMutOps, ZfpBitStreamOps, exact_write_pos};
+use crate::bitstream::{
+    ZfpBitStreamMutOps, ZfpBitStreamOps, exact_write_pos, overread, reset_overread,
+};
 use crate::config::ZfpConfig;
 use crate::config::{STREAM_WORD_BITS, STREAM_WORD_BYTES};
 use crate::field::ZfpFieldMetadata;
@@ -33,6 +35,11 @@ pub struct ZfpHeader {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ZfpHeaderError {
+    /// A requested section needed a word past the end of the buffer.
+    ///
+    /// As with [decompression][crate::ZfpDecompressionError::Truncated], a cut
+    /// inside a word is detected only if the buffer excludes that word.
+    Truncated,
     /// The magic header section was requested but did not match this codec.
     InvalidMagic,
     /// The metadata header section was requested but contained invalid metadata.
@@ -44,6 +51,7 @@ pub enum ZfpHeaderError {
 impl fmt::Display for ZfpHeaderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Truncated => write!(f, "truncated ZFP header"),
             Self::InvalidMagic => write!(f, "invalid ZFP header magic"),
             Self::InvalidMetadata => write!(f, "invalid ZFP field metadata in header"),
             Self::InvalidMode => write!(f, "invalid ZFP compression mode in header"),
@@ -137,11 +145,22 @@ pub(crate) fn read_header_bs(
     let mut metadata = None;
     let mut config = None;
 
+    // The zeros returned past the end can be valid metadata or a valid mode.
+    reset_overread(bs);
+    let mut read = |n| {
+        let value = bs.read_bits(n);
+        if overread(bs) {
+            Err(ZfpHeaderError::Truncated)
+        } else {
+            Ok(value)
+        }
+    };
+
     if mask.contains(ZfpHeaderMask::MAGIC) {
-        if bs.read_bits(8) != u64::from(b'z')
-            || bs.read_bits(8) != u64::from(b'f')
-            || bs.read_bits(8) != u64::from(b'p')
-            || bs.read_bits(8) != u64::from(ZFP_CODEC)
+        if read(8)? != u64::from(b'z')
+            || read(8)? != u64::from(b'f')
+            || read(8)? != u64::from(b'p')
+            || read(8)? != u64::from(ZFP_CODEC)
         {
             return Err(ZfpHeaderError::InvalidMagic);
         }
@@ -149,17 +168,17 @@ pub(crate) fn read_header_bs(
     }
 
     if mask.contains(ZfpHeaderMask::META) {
-        let meta = bs.read_bits(ZFP_META_BITS);
+        let meta = read(ZFP_META_BITS)?;
         metadata = Some(ZfpFieldMetadata::from_bits(meta).ok_or(ZfpHeaderError::InvalidMetadata)?);
         bits += ZFP_META_BITS as usize;
     }
 
     if mask.contains(ZfpHeaderMask::MODE) {
-        let mut mode = bs.read_bits(ZFP_MODE_SHORT_BITS);
+        let mut mode = read(ZFP_MODE_SHORT_BITS)?;
         bits += ZFP_MODE_SHORT_BITS as usize;
         if mode > MODE_SHORT_MAX {
             let extra = ZFP_MODE_LONG_BITS - ZFP_MODE_SHORT_BITS;
-            mode |= bs.read_bits(extra) << ZFP_MODE_SHORT_BITS;
+            mode |= read(extra)? << ZFP_MODE_SHORT_BITS;
             bits += extra as usize;
         }
         config = Some(ZfpConfig::from_mode_bits(mode).ok_or(ZfpHeaderError::InvalidMode)?);

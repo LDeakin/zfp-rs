@@ -1651,6 +1651,25 @@ fn read_header_populates_allocated_field_metadata() {
 }
 
 #[test]
+fn zfp_read_header_returns_zero_for_a_truncated_header() {
+    // `with_bytes` appends one zero word. Metadata and a short mode need
+    // all 64 bits, so starting one bit in leaves the mode incomplete.
+    let reader = FfiStream::with_bytes(&[]);
+    unsafe {
+        ffi::stream_rseek(reader.bs, 1);
+        ffi::zfp_stream_set_precision(reader.zfp, 16);
+        let field = ffi::zfp_field_alloc();
+        let mask = ffi::ZFP_HEADER_META | ffi::ZFP_HEADER_MODE;
+        let bits = ffi::zfp_read_header(reader.zfp, field, mask);
+        let ty = ffi::zfp_field_type(field);
+        ffi::zfp_field_free(field);
+        assert_eq!(bits, 0);
+        assert_eq!(ty, ffi::zfp_type_zfp_type_none);
+        assert_eq!(ffi::zfp_stream_precision(reader.zfp), 16);
+    }
+}
+
+#[test]
 fn read_header_rejects_bad_magic_through_ffi_wrapper() {
     let mut ffi = FfiStream::new();
     unsafe {

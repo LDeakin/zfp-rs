@@ -1,6 +1,6 @@
 use zfp_rs::{
-    ZfpBitStream, ZfpBitStreamMutOps, ZfpBitStreamRefMut, ZfpCompressionError, ZfpConfig,
-    ZfpConfigError, ZfpField, ZfpFieldMut, ZfpHeaderMask,
+    ZfpBitStream, ZfpBitStreamMutOps, ZfpBitStreamRef, ZfpBitStreamRefMut, ZfpCompressionError,
+    ZfpConfig, ZfpConfigError, ZfpField, ZfpFieldMut, ZfpHeaderError, ZfpHeaderMask,
 };
 
 const INPUT: [i32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -123,6 +123,43 @@ fn mode_exponent_boundaries_and_codec_validation() {
         ZfpConfig::expert(4, 3, 64, -1075),
         Err(ZfpConfigError::InvalidParameters)
     );
+}
+
+#[test]
+fn missing_metadata_or_long_mode_word_is_reported() {
+    let field = ZfpField::new(&INPUT, [8usize]).unwrap();
+    for config in [
+        ZfpConfig::reversible(),
+        ZfpConfig::expert(11, 237, 42, -31).unwrap(),
+    ] {
+        let mut bs = ZfpBitStream::new(24).unwrap();
+        let bits = bs
+            .write_header(&config, &field.metadata(), ZfpHeaderMask::FULL)
+            .unwrap();
+        bs.flush();
+        let words = &bs.backing_words()[..bits.div_ceil(64) - 1];
+        let mut cut = ZfpBitStreamRef::from_words(words);
+        assert_eq!(
+            cut.read_header(ZfpHeaderMask::FULL),
+            Err(ZfpHeaderError::Truncated)
+        );
+    }
+}
+
+#[test]
+fn only_the_requested_header_bits_must_fit() {
+    let mut bs = ZfpBitStreamRef::from_words(&[0]);
+    for offset in [53, 64, 65] {
+        bs.seek_read(offset);
+        assert_eq!(
+            bs.read_header(ZfpHeaderMask::MODE),
+            Err(ZfpHeaderError::Truncated)
+        );
+    }
+    bs.seek_read(52);
+    assert_eq!(bs.read_header(ZfpHeaderMask::MODE).unwrap().bits_read, 12);
+    assert_eq!(bs.read_header(ZfpHeaderMask::empty()).unwrap().bits_read, 0);
+    assert_eq!(bs.read_pos(), 64);
 }
 
 #[test]

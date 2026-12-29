@@ -74,7 +74,7 @@ pub trait ZfpBitStreamOps: BitStreamStorage {
     /// # Errors
     ///
     /// Returns [`ZfpHeaderError`][crate::header::ZfpHeaderError] if a requested
-    /// header section is invalid.
+    /// header section is invalid or requires a word past the end of the buffer.
     fn read_header(
         &mut self,
         mask: ZfpHeaderMask,
